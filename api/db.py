@@ -66,6 +66,58 @@ CREATE INDEX IF NOT EXISTS idx_tickets_estado ON tickets(estado);
 CREATE INDEX IF NOT EXISTS idx_tickets_area ON tickets(area_id);
 CREATE INDEX IF NOT EXISTS idx_notificaciones_area ON notificaciones(area_id, leida);
 CREATE INDEX IF NOT EXISTS idx_eventos_ticket ON eventos_ticket(ticket_id);
+
+CREATE TABLE IF NOT EXISTS agente_sesiones (
+    id TEXT PRIMARY KEY,
+    creada_en TEXT NOT NULL,
+    actualizada_en TEXT NOT NULL,
+    contexto TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS agente_ejecuciones (
+    id INTEGER PRIMARY KEY,
+    sesion_id TEXT NOT NULL REFERENCES agente_sesiones(id) ON DELETE CASCADE,
+    entrada TEXT NOT NULL,
+    ruta_seleccionada TEXT NOT NULL CHECK (
+        ruta_seleccionada IN ('triaje_ticket', 'consulta_operativa', 'pedir_informacion', 'fuera_de_alcance', 'error')
+    ),
+    estado TEXT NOT NULL CHECK (
+        estado IN (
+            'completado', 'esperando_info', 'esperando_aprobacion',
+            'aprobado', 'corregido', 'rechazado',
+            'fuera_de_alcance', 'error_modelo', 'error_llm'
+        )
+    ),
+    modelo_llm TEXT NOT NULL,
+    herramientas TEXT NOT NULL DEFAULT '[]',
+    llamadas_herramientas INTEGER NOT NULL DEFAULT 0,
+    max_llamadas INTEGER NOT NULL DEFAULT 6,
+    propuesta TEXT,
+    decision_humana TEXT,
+    respuesta TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    latencia_ms INTEGER NOT NULL DEFAULT 0,
+    creado_en TEXT NOT NULL,
+    actualizado_en TEXT NOT NULL,
+    subruta TEXT,
+    decision_router TEXT,
+    contexto_entrada TEXT,
+    version_prompt TEXT,
+    sugerencias TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agente_mensajes (
+    id INTEGER PRIMARY KEY,
+    sesion_id TEXT NOT NULL REFERENCES agente_sesiones(id) ON DELETE CASCADE,
+    rol TEXT NOT NULL CHECK (rol IN ('usuario', 'agente', 'sistema')),
+    contenido TEXT NOT NULL,
+    run_id INTEGER REFERENCES agente_ejecuciones(id) ON DELETE SET NULL,
+    creado_en TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agente_mensajes_sesion ON agente_mensajes(sesion_id, id);
+CREATE INDEX IF NOT EXISTS idx_agente_ejecuciones_sesion ON agente_ejecuciones(sesion_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_agente_ejecuciones_estado ON agente_ejecuciones(estado);
 """
 
 # Las seis áreas que conoce el modelo; su etiqueta no se puede cambiar ni eliminar.
@@ -111,10 +163,34 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+AGENT_MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    'agente_sesiones': (
+        ('contexto', "TEXT NOT NULL DEFAULT '{}'"),
+    ),
+    'agente_ejecuciones': (
+        ('subruta', 'TEXT'),
+        ('decision_router', 'TEXT'),
+        ('contexto_entrada', 'TEXT'),
+        ('version_prompt', 'TEXT'),
+        ('sugerencias', 'TEXT'),
+    ),
+}
+
+
+def _migrate_agent_columns(conn: sqlite3.Connection) -> None:
+    """Migración idempotente que agrega columnas v2 sin reconstruir tablas ni tocar los CHECK."""
+    for table, specs in AGENT_MIGRATION_COLUMNS.items():
+        existing = {row['name'] for row in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+        for col_name, col_def in specs:
+            if col_name not in existing:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {col_name} {col_def}')
+
+
 def init_db(path: Path | None = None) -> None:
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        _migrate_agent_columns(conn)
         if conn.execute('SELECT COUNT(*) FROM areas').fetchone()[0] == 0:
             stamp = now()
             for name, description, label in SEED_AREAS:

@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.db import init_db
-from api.routers import admin, classifier, metrics, public
+from api.routers import admin, agent, classifier, metrics, public
 
 
 @asynccontextmanager
@@ -26,3 +26,4 @@ app.include_router(metrics.router)
 app.include_router(public.router)
 app.include_router(admin.router)
 app.include_router(admin.protected)
+app.include_router(agent.router)
